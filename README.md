@@ -67,3 +67,28 @@ accepts optional `--epochs`, `--imgsz`, and `--batch` overrides.
 ```bash
 PYTHONPATH=services/inference uv run --with ultralytics --with pyyaml python -m vi_inference.train_detector --help
 ```
+
+## One-photo (one-shot) training
+
+A training job whose options contain `one_shot` (for example `{"one_shot": {"samples": 300}}`)
+does not need the usual four photos. The worker expands every labelled photo into generated
+samples before YOLO training (`vi_inference/one_shot.py`):
+
+- **views**: zoomed, shifted, tilted and flipped framings of the photo (same station),
+- **pastes**: each marked part cut out and placed on other backgrounds (new stations),
+- **negatives**: the photo with its parts painted out (fewer false alarms),
+
+plus random lighting, colour, blur, noise and JPEG artefacts. The original photo always
+trains as-is, and validation samples come from an independently seeded generator.
+
+Settings (all optional): `samples` (20–3000, default 300), `validation_samples` (10–600),
+`max_side` (working size in px, default 960), `max_rotation` (degrees, default 15),
+`flip_horizontal` (default true), `flip_vertical` (default false), `backgrounds`
+(paste parts on other backgrounds, default true).
+
+Set `VI_ONE_SHOT_BACKGROUND_DIR` on the training worker to a folder of JPEG/PNG photos of
+other stations or empty fixtures; paste samples then also use those real backgrounds.
+
+Operators must box **every** instance of the part in the photo: unmarked instances are
+learned as background. Accuracy on very different setups improves most by adding 3–5
+corrected photos from that setup and training again (up to 20 photos in one-shot mode).

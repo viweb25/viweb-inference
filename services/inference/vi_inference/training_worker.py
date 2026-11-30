@@ -15,6 +15,8 @@ import asyncpg
 
 from PIL import Image, UnidentifiedImageError
 
+from vi_inference import one_shot
+
 logger = logging.getLogger(__name__)
 WORKER_LOCK = 8700419
 
@@ -84,46 +86,35 @@ class TrainingInputError(Exception):
     pass
 
 
-def make_dataset(root, image_root, job, snapshot):
-    """Export named parts and YOLO's normalized center/size coordinates."""
+def photo_path(image_root, job, snapshot, photo):
+    suffix = "jpg" if photo["media_type"] == "image/jpeg" else "png"
+    return (
+        image_root / snapshot["org_id"] / str(job["dataset_id"]) / photo["id"]
+        / f"{photo['digest']}.{suffix}"
+    )
+
+
+def check_photo(source, photo):
+    """Fail with an operator-friendly message when a saved photo cannot be read."""
+    try:
+        with Image.open(source) as image:
+            image.load()
+            return image.convert("RGB")
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        name = photo.get("filename") or photo["id"]
+        raise TrainingInputError(f"Cannot read {name}. Re-upload that photo and try again.") from exc
+
+
+def class_names(snapshot):
     part_name = snapshot["part_name"]
-    names = sorted({
+    return sorted({
         box.get("label") or part_name
         for photo in snapshot["photos"]
         for box in photo["boxes"]
     })
-    class_ids = {name: index for index, name in enumerate(names)}
-    splits = split_photos(snapshot["photos"], part_name, snapshot.get("options"))
-    for split, photos in splits.items():
-        images = root / split / "images"
-        labels = root / split / "labels"
-        images.mkdir(parents=True)
-        labels.mkdir()
-        for photo in photos:
-            stem = photo["id"]
-            suffix = "jpg" if photo["media_type"] == "image/jpeg" else "png"
-            source = (
-                image_root
-                / snapshot["org_id"]
-                / str(job["dataset_id"])
-                / stem
-                / f"{photo['digest']}.{suffix}"
-            )
-            try:
-                with Image.open(source) as image:
-                    image.load()
-                shutil.copyfile(source, images / f"{stem}.{suffix}")
-            except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
-                name = photo.get("filename") or stem
-                raise TrainingInputError(f"Cannot read {name}. Re-upload that photo and try again.") from exc
-            lines = []
-            for box in photo["boxes"]:
-                a, b = box["start"], box["end"]
-                x, y = (a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2
-                width, height = abs(a["x"] - b["x"]), abs(a["y"] - b["y"])
-                class_id = class_ids[box.get("label") or part_name]
-                lines.append(f"{class_id} {x:.9f} {y:.9f} {width:.9f} {height:.9f}\n")
-            (labels / f"{stem}.txt").write_text("".join(lines))
+
+
+def write_manifest(root, names, splits):
     manifest = root / "data.yaml"
     manifest.write_text(
         json.dumps(
@@ -137,6 +128,72 @@ def make_dataset(root, image_root, job, snapshot):
         )
     )
     return manifest
+
+
+def make_dataset(root, image_root, job, snapshot):
+    """Export named parts and YOLO's normalized center/size coordinates."""
+    options = snapshot.get("options") or {}
+    if options.get("one_shot"):
+        return make_one_shot_dataset(root, image_root, job, snapshot)
+    part_name = snapshot["part_name"]
+    names = class_names(snapshot)
+    class_ids = {name: index for index, name in enumerate(names)}
+    splits = split_photos(snapshot["photos"], part_name, options)
+    for split, photos in splits.items():
+        images = root / split / "images"
+        labels = root / split / "labels"
+        images.mkdir(parents=True)
+        labels.mkdir()
+        for photo in photos:
+            stem = photo["id"]
+            source = photo_path(image_root, job, snapshot, photo)
+            check_photo(source, photo)
+            shutil.copyfile(source, images / f"{stem}{source.suffix}")
+            lines = []
+            for box in photo["boxes"]:
+                a, b = box["start"], box["end"]
+                x, y = (a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2
+                width, height = abs(a["x"] - b["x"]), abs(a["y"] - b["y"])
+                class_id = class_ids[box.get("label") or part_name]
+                lines.append(f"{class_id} {x:.9f} {y:.9f} {width:.9f} {height:.9f}\n")
+            (labels / f"{stem}.txt").write_text("".join(lines))
+    return write_manifest(root, names, splits)
+
+
+def make_one_shot_dataset(root, image_root, job, snapshot):
+    """Expand one (or a few) labelled photos into a generated training set.
+
+    Every photo with parts becomes a source for crops, new framings and cut-out parts;
+    photos without parts add empty-station backgrounds. See ``one_shot`` for details.
+    """
+    options = snapshot.get("options") or {}
+    part_name = snapshot["part_name"]
+    names = class_names(snapshot)
+    if not names:
+        raise TrainingInputError("Draw a box around the part on the photo before training.")
+    class_ids = {name: index for index, name in enumerate(names)}
+    try:
+        settings = one_shot.OneShotSettings.from_options(options["one_shot"], options.get("seed"))
+    except one_shot.OneShotInputError as exc:
+        raise TrainingInputError(str(exc)) from exc
+    sources = []
+    for photo in snapshot["photos"]:
+        image = check_photo(photo_path(image_root, job, snapshot, photo), photo)
+        boxes = one_shot.boxes_from_snapshot(photo["boxes"], class_ids, part_name, *image.size)
+        if photo["boxes"] and not boxes:
+            name = photo.get("filename") or photo["id"]
+            raise TrainingInputError(
+                f"The boxes on {name} are too small. Draw them around the part."
+            )
+        sources.append(one_shot.Source.build(image, boxes))
+    background_dir = os.getenv("VI_ONE_SHOT_BACKGROUND_DIR")
+    backgrounds = one_shot.load_backgrounds(Path(background_dir)) if background_dir else []
+    try:
+        counts = one_shot.write_dataset(root, sources, settings, backgrounds)
+    except one_shot.OneShotInputError as exc:
+        raise TrainingInputError(str(exc)) from exc
+    logger.info("Job %s: one-shot dataset %s from %d photo(s)", job["id"], counts, len(sources))
+    return write_manifest(root, names, counts)
 
 
 async def train(job, image_root, run_root, epochs, connection):
@@ -157,7 +214,7 @@ async def train(job, image_root, run_root, epochs, connection):
         settings.write_text(json.dumps({
             key: value for key, value in options.items() if key not in {
                 "version_name", "notes", "max_minutes", "validation_percent", "test_percent", "min_box_px",
-                "preset",
+                "preset", "one_shot",
             }
         }))
         with (output / "training.log").open("wb") as log:
