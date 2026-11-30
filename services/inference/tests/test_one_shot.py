@@ -3,7 +3,6 @@ import random
 
 import pytest
 from PIL import Image, ImageDraw
-
 from vi_inference import one_shot, training_worker
 
 

@@ -92,3 +92,19 @@ other stations or empty fixtures; paste samples then also use those real backgro
 Operators must box **every** instance of the part in the photo: unmarked instances are
 learned as background. Accuracy on very different setups improves most by adding 3–5
 corrected photos from that setup and training again (up to 20 photos in one-shot mode).
+
+## One-photo defect check
+
+`/api/v1/defect-models/{org}/{model}` learns what a GOOD part looks like from one photo and
+flags anything different (`vi_inference/defect_model.py`, YOLO image only):
+
+- `PUT ?areas=[{x1,y1,x2,y2,name}]` with a JPEG/PNG body teaches 1–8 areas (10–30 s on CPU).
+- `GET` returns the taught areas, or 404.
+- `POST /inspect?sensitivity=0.5` with a JPEG body returns `PASS`/`FAIL`, a score per area
+  (above 1 is a defect), defect boxes and a transparent PNG heatmap.
+
+Each area is split into shifted, tilted and re-lit variations; the shipped YOLO11 backbone turns
+every patch into features, and new photos are compared position by position after the area is
+re-located by template matching. Scratches, dents and stains stand out strongly; small missing
+details need a higher sensitivity ("Strict" in the UI). Models are stored in
+`VI_DEFECT_MODEL_DIR` (default `/var/lib/viweb-defects`), which must be writable and persistent.
