@@ -394,15 +394,22 @@ def read_info(directory: Path) -> DefectModelInfo | None:
 
 
 def inspect(
-    photo: Image.Image, taught: list[TaughtArea], sensitivity: float, heatmap: bool
+    photo: Image.Image,
+    taught: list[TaughtArea],
+    sensitivity: float | list[float],
+    heatmap: bool,
 ) -> InspectionResult:
+    """Check every taught area; ``sensitivity`` may be one value or one per area."""
     import torch
 
-    # Sensitivity 0.5 uses the taught threshold; 1.0 halves it (strict), 0.0 is 1.5x (relaxed).
-    factor = 1.5 - sensitivity
+    levels = sensitivity if isinstance(sensitivity, list) else [sensitivity] * len(taught)
+    if len(levels) != len(taught):
+        raise DefectInputError("Give one sensitivity per taught area.")
     canvas = torch.zeros(photo.height, photo.width) if heatmap else None
     areas, defects = [], []
     for index, item in enumerate(taught):
+        # Sensitivity 0.5 uses the taught threshold; 1.0 halves it (strict), 0.0 is 1.5x.
+        factor = 1.5 - levels[index]
         box = locate(photo, item.reference, pixel_box(item.area, photo.width, photo.height))
         crop = photo.crop(box)
         with model_lock:
