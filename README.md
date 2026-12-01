@@ -119,3 +119,19 @@ training worker (with a CUDA build of torch). On CPU, keep to a few hundred samp
 `{parts: [{x1, y1, x2, y2, score, group, inner}], groups}`. Parts that look alike share a
 `group`, so naming one bolt can name all of them. Outlines that merge several parts are
 removed; details inside a bigger part (fan blades, switch levers) are marked `inner`.
+
+### Finding parts by name (Hugging Face OWLv2)
+
+Add `?names=circuit+breaker&names=busbar` (up to 20 names) to find those parts whole and
+return them with `label` set; everything else is still boxed by FastSAM, unnamed. The
+response has `named: true` when the search ran. The model is
+[google/owlv2-base-patch16-ensemble](https://huggingface.co/google/owlv2-base-patch16-ensemble)
+(Apache-2.0), downloaded at image build time at a pinned revision with checksums and run
+on this server offline (`HF_HUB_OFFLINE=1`); photos never leave it. `VI_NAMING_MODEL`
+points at its folder; without it names are ignored.
+
+On 4 CPU cores a search takes about 30 s, so it is for setup, not the line. It works well on
+clearly visible parts (8 of 8 circuit breakers on a real test photo) and poorly on dense
+cabinets where each part is only a few pixels wide at the model's 960 px input; tiling the
+photo would help there but needs a GPU to be fast. Names are suggestions: operators check
+them before teaching.

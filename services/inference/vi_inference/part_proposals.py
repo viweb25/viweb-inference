@@ -33,6 +33,7 @@ CROSSING = 0.15  # overlap share of the smaller box that counts as cutting throu
 MAX_PROPOSALS = 300
 EMBED_SIZE = 64
 SAME_LOOK = 0.86  # cosine similarity of appearance to share a group
+INNER_SHARE = 0.8  # share of a box inside a bigger one that makes it a detail of it
 SAME_SIZE = 1.8  # largest size ratio (area, either way) to share a group
 
 
@@ -142,8 +143,16 @@ def children(box, boxes):
 
 
 def is_inner(box, boxes) -> bool:
-    """True when a clearly bigger box contains this one."""
-    return any(box in children(other, boxes) for other in boxes if other is not box)
+    """True when a clearly bigger box holds (nearly all of) this one."""
+    size = (box[2] - box[0]) * (box[3] - box[1])
+    for other in boxes:
+        if other is box or (other[2] - other[0]) * (other[3] - other[1]) < 1.5 * size:
+            continue
+        ix = max(0.0, min(box[2], other[2]) - max(box[0], other[0]))
+        iy = max(0.0, min(box[3], other[3]) - max(box[1], other[1]))
+        if size > 0 and ix * iy / size >= INNER_SHARE:
+            return True
+    return False
 
 
 def embeddings(photo: Image.Image, boxes):
@@ -194,21 +203,49 @@ def group_alike(boxes, vectors) -> list[int]:
     return groups
 
 
-def propose(photo: Image.Image) -> list[Proposal]:
+def propose(photo: Image.Image, names: list[str] | None = None) -> list[Proposal]:
+    """Box every part. With ``names``, parts matching a name come back named (OWLv2);
+    FastSAM still boxes everything else, unnamed and grouped by look."""
     width, height = photo.size
-    boxes = clean_boxes(outline_boxes(photo), width, height)
-    boxes = sorted(boxes, key=lambda box: -box[4])[:MAX_PROPOSALS]
-    boxes.sort(key=lambda box: (round(box[1] / max(height, 1) * 20), box[0]))  # reading order
-    groups = group_alike(boxes, embeddings(photo, boxes))
+    area = float(width * height)
+    outlines = clean_boxes(outline_boxes(photo), width, height)
+    named = []
+    if names:
+        from vi_inference import part_naming
+
+        named = [
+            box
+            for box in part_naming.find_named(photo, names, model_lock)
+            if (box[2] - box[0]) * (box[3] - box[1]) / area <= MAX_AREA
+        ]
+    # An outline that is the same part as a named box adds nothing.
+    outlines = [box for box in outlines if all(iou(box, other) < DUPLICATE_IOU for other in named)]
+    outlines = sorted(outlines, key=lambda box: -box[4])[: max(0, MAX_PROPOSALS - len(named))]
+
+    label_groups = (
+        {name: index for index, name in enumerate(dict.fromkeys(names[b[5]] for b in named))}
+        if named
+        else {}
+    )
+    look_groups = group_alike(outlines, embeddings(photo, outlines)) if outlines else []
+    items = [(box[:5], names[box[5]], label_groups[names[box[5]]]) for box in named] + [
+        (box, None, len(label_groups) + group)
+        for box, group in zip(outlines, look_groups, strict=True)
+    ]
+    items.sort(
+        key=lambda item: (round(item[0][1] / max(height, 1) * 20), item[0][0])
+    )  # reading order
+    boxes = [item[0] for item in items]
     return [
         Proposal(
             x1=max(0.0, box[0] / width),
             y1=max(0.0, box[1] / height),
             x2=min(1.0, box[2] / width),
             y2=min(1.0, box[3] / height),
-            score=round(box[4], 4),
+            score=round(min(1.0, box[4]), 4),
             group=group,
             inner=is_inner(box, boxes),
+            label=label,
         )
-        for box, group in zip(boxes, groups, strict=True)
+        for box, label, group in items
     ]
