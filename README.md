@@ -81,7 +81,7 @@ samples before YOLO training (`vi_inference/one_shot.py`):
 plus random lighting, colour, blur, noise and JPEG artefacts. The original photo always
 trains as-is, and validation samples come from an independently seeded generator.
 
-Settings (all optional): `samples` (20–3000, default 300), `validation_samples` (10–600),
+Settings (all optional): `samples` (20–10000, default 300), `validation_samples` (10–1000),
 `max_side` (working size in px, default 960), `max_rotation` (degrees, default 15),
 `flip_horizontal` (default true), `flip_vertical` (default false), `backgrounds`
 (paste parts on other backgrounds, default true).
@@ -108,3 +108,14 @@ every patch into features, and new photos are compared position by position afte
 re-located by template matching. Scratches, dents and stains stand out strongly; small missing
 details need a higher sensitivity ("Strict" in the UI). Models are stored in
 `VI_DEFECT_MODEL_DIR` (default `/var/lib/viweb-defects`), which must be writable and persistent.
+
+Training on thousands of generated images needs a GPU: set `VI_TRAINING_DEVICE=0` on the
+training worker (with a CUDA build of torch). On CPU, keep to a few hundred samples.
+
+## Automatic part suggestions
+
+`POST /api/v1/part-proposals` with a JPEG/PNG body boxes every separate part on the photo
+(FastSAM-s, `VI_PROPOSAL_WEIGHTS`, shipped in the YOLO image) and returns
+`{parts: [{x1, y1, x2, y2, score, group, inner}], groups}`. Parts that look alike share a
+`group`, so naming one bolt can name all of them. Outlines that merge several parts are
+removed; details inside a bigger part (fan blades, switch levers) are marked `inner`.

@@ -230,6 +230,9 @@ async def train(job, image_root, run_root, epochs, connection):
                 str(epochs),
                 "--options",
                 str(settings),
+                # "0" (first GPU) on a GPU server; CPU training suits a few hundred images.
+                "--device",
+                os.getenv("VI_TRAINING_DEVICE", "cpu"),
                 cwd=weights_cache,
                 stdout=log,
                 stderr=asyncio.subprocess.STDOUT,
