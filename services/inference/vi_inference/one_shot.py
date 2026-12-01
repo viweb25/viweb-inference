@@ -60,8 +60,8 @@ class OneShotSettings:
     seed: int = 0
 
     LIMITS = {
-        "samples": (20, 3000),
-        "validation_samples": (10, 600),
+        "samples": (20, 10000),
+        "validation_samples": (10, 1000),
         "max_side": (256, 2048),
         "max_rotation": (0.0, 180.0),
     }

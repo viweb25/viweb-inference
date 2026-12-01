@@ -81,7 +81,7 @@ samples before YOLO training (`vi_inference/one_shot.py`):
 plus random lighting, colour, blur, noise and JPEG artefacts. The original photo always
 trains as-is, and validation samples come from an independently seeded generator.
 
-Settings (all optional): `samples` (20–3000, default 300), `validation_samples` (10–600),
+Settings (all optional): `samples` (20–10000, default 300), `validation_samples` (10–1000),
 `max_side` (working size in px, default 960), `max_rotation` (degrees, default 15),
 `flip_horizontal` (default true), `flip_vertical` (default false), `backgrounds`
 (paste parts on other backgrounds, default true).
@@ -92,3 +92,30 @@ other stations or empty fixtures; paste samples then also use those real backgro
 Operators must box **every** instance of the part in the photo: unmarked instances are
 learned as background. Accuracy on very different setups improves most by adding 3–5
 corrected photos from that setup and training again (up to 20 photos in one-shot mode).
+
+## One-photo defect check
+
+`/api/v1/defect-models/{org}/{model}` learns what a GOOD part looks like from one photo and
+flags anything different (`vi_inference/defect_model.py`, YOLO image only):
+
+- `PUT ?areas=[{x1,y1,x2,y2,name}]` with a JPEG/PNG body teaches 1–8 areas (10–30 s on CPU).
+- `GET` returns the taught areas, or 404.
+- `POST /inspect?sensitivity=0.5` with a JPEG body returns `PASS`/`FAIL`, a score per area
+  (above 1 is a defect), defect boxes and a transparent PNG heatmap.
+
+Each area is split into shifted, tilted and re-lit variations; the shipped YOLO11 backbone turns
+every patch into features, and new photos are compared position by position after the area is
+re-located by template matching. Scratches, dents and stains stand out strongly; small missing
+details need a higher sensitivity ("Strict" in the UI). Models are stored in
+`VI_DEFECT_MODEL_DIR` (default `/var/lib/viweb-defects`), which must be writable and persistent.
+
+Training on thousands of generated images needs a GPU: set `VI_TRAINING_DEVICE=0` on the
+training worker (with a CUDA build of torch). On CPU, keep to a few hundred samples.
+
+## Automatic part suggestions
+
+`POST /api/v1/part-proposals` with a JPEG/PNG body boxes every separate part on the photo
+(FastSAM-s, `VI_PROPOSAL_WEIGHTS`, shipped in the YOLO image) and returns
+`{parts: [{x1, y1, x2, y2, score, group, inner}], groups}`. Parts that look alike share a
+`group`, so naming one bolt can name all of them. Outlines that merge several parts are
+removed; details inside a bigger part (fan blades, switch levers) are marked `inner`.
