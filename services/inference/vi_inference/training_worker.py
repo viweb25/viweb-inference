@@ -332,11 +332,22 @@ async def train(job, image_root, run_root, epochs, connection):
                     await process.wait()
         if await training_cancelled(connection, job["id"]):
             return
-        checkpoint = output / ("best.zip" if rtdetr else "object-detection/weights/best.pt")
-        if not checkpoint.is_file() or not checkpoint.stat().st_size:
-            raise RuntimeError("Detector did not produce a checkpoint")
-        if not rtdetr:
-            checkpoint.replace(output / "best.pt")
+        publish_checkpoints(output, rtdetr)
+
+
+def publish_checkpoints(output, rtdetr):
+    """Move the finished trainer's checkpoints to where the API and inference serve them.
+
+    Both trainers write into ``object-detection/weights`` while they run, so a half-trained
+    model is never served. ``best.*`` moves last: once it exists, the run is a trained model.
+    """
+    weights = output / "object-detection" / "weights"
+    checkpoint = weights / ("best.zip" if rtdetr else "best.pt")
+    if not checkpoint.is_file() or not checkpoint.stat().st_size:
+        raise RuntimeError("Detector did not produce a checkpoint")
+    if rtdetr and (weights / "last.zip").is_file():
+        (weights / "last.zip").replace(output / "last.zip")
+    checkpoint.replace(output / checkpoint.name)
 
 
 async def training_cancelled(connection, job_id):

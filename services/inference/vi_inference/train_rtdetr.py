@@ -102,7 +102,10 @@ def train(manifest, output, options, epochs, device_name):
         model.parameters(), lr=learning_rate, weight_decay=options.get("weight_decay", 0.0001),
     )
     results = output / "object-detection" / "results.csv"
-    results.parent.mkdir()
+    # Checkpoints stay here while training; the worker moves them next to the run's other
+    # files (where they are served) only after the trainer has finished successfully.
+    weights = output / "object-detection" / "weights"
+    weights.mkdir(parents=True)
     best_loss = math.inf
     best_epoch = 0
     started = time.monotonic()
@@ -116,15 +119,15 @@ def train(manifest, output, options, epochs, device_name):
             file.flush()
             if validation_loss < best_loss:
                 best_loss, best_epoch = validation_loss, epoch
-                save_checkpoint(output / "best.zip", model, processor)
+                save_checkpoint(weights / "best.zip", model, processor)
             patience = options.get("patience", 20)
             if patience and epoch - best_epoch >= patience:
                 break
-    save_checkpoint(output / "last.zip", model, processor)
+    save_checkpoint(weights / "last.zip", model, processor)
     evaluation = {"validation_loss": best_loss}
     if "test" in data:
         (output / "checking").touch()
-        best_model, _ = load_checkpoint(str(output / "best.zip"))
+        best_model, _ = load_checkpoint(str(weights / "best.zip"))
         evaluation["test_loss"] = epoch_loss(best_model.to(device), batches("test"), device)
     (output / "evaluation.json").write_text(json.dumps(evaluation))
 

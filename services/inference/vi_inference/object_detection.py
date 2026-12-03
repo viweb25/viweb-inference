@@ -38,8 +38,14 @@ class DetectionResult(InspectionResult):
     detections: list[Detection] = Field(default_factory=list)
 
 
-@lru_cache(maxsize=4)
 def load_model(weights: str):
+    """The YOLO model in ``weights``; reloaded when the file is replaced."""
+    stat = Path(weights).stat()
+    return _load_model(str(weights), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=4)
+def _load_model(weights: str, mtime_ns: int, size: int):
     from ultralytics import YOLO
 
     return YOLO(weights, task="detect")

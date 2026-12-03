@@ -43,8 +43,14 @@ def save_checkpoint(path, model, processor):
         archive.replace(path)
 
 
-@lru_cache(maxsize=2)
 def load_checkpoint(weights):
+    """The model and processor in ``weights``; reloaded when the file is replaced."""
+    stat = Path(weights).stat()
+    return _load_checkpoint(str(weights), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=2)
+def _load_checkpoint(weights, mtime_ns, size):
     with TemporaryDirectory() as directory, ZipFile(weights) as bundle:
         root = Path(directory)
         for name in MODEL_FILES:

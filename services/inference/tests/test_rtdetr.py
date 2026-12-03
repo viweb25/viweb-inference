@@ -122,3 +122,32 @@ def test_checkpoint_round_trip_keeps_class_names(tmp_path):
     assert result and {item["label"] for item in result} <= set(names.values())
     for item in result:
         assert 0 <= item["x1"] < item["x2"] <= 1 and 0 <= item["y1"] < item["y2"] <= 1
+
+
+def test_replaced_checkpoint_is_reloaded(tmp_path):
+    import os
+
+    path = tmp_path / "best.zip"
+    rtdetr.save_checkpoint(path, *tiny_model({0: "cap"}))
+    assert rtdetr.load_checkpoint(str(path))[0].config.id2label == {0: "cap"}
+    rtdetr.save_checkpoint(path, *tiny_model({0: "lid", 1: "bolt"}))
+    os.utime(path, ns=(1, 1))  # even a replacement with an old timestamp is noticed
+    assert rtdetr.load_checkpoint(str(path))[0].config.id2label == {0: "lid", 1: "bolt"}
+
+
+def test_checkpoints_are_published_only_after_training(tmp_path):
+    pytest.importorskip("asyncpg")
+    from vi_inference.object_detection import trained_weights
+    from vi_inference.training_worker import publish_checkpoints
+
+    weights = tmp_path / "object-detection" / "weights"
+    weights.mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        publish_checkpoints(tmp_path, rtdetr=True)
+    (weights / "best.zip").write_bytes(b"best")
+    (weights / "last.zip").write_bytes(b"last")
+    assert trained_weights(tmp_path) is None  # still training: nothing is served
+    publish_checkpoints(tmp_path, rtdetr=True)
+    assert trained_weights(tmp_path) == tmp_path / "best.zip"
+    assert (tmp_path / "last.zip").read_bytes() == b"last"
+    assert list(weights.iterdir()) == []
