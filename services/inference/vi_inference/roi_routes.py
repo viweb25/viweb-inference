@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from vi_inference.defect_detection import model_dir, read_photo
+from vi_inference.object_detection import trained_weights
 from vi_inference.roi_schemas import ReferenceInfo, RoiEngineResult
 
 router = APIRouter(prefix="/api/v1/roi-references", tags=["Golden reference inspection"])
@@ -66,8 +67,8 @@ async def inspect(
     weights = None
     if job_id is not None:
         run_dir = os.getenv("VI_TRAINING_RUN_DIR")
-        weights = Path(run_dir) / str(org_id) / str(job_id) / "best.pt" if run_dir else None
-        if weights is None or not weights.is_file():
+        weights = trained_weights(Path(run_dir) / str(org_id) / str(job_id)) if run_dir else None
+        if weights is None:
             raise HTTPException(404, "Trained model unavailable")
     levels = None
     if sensitivities:

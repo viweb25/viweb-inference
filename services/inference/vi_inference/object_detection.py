@@ -46,8 +46,12 @@ def load_model(weights: str):
 
 
 def configured_weights() -> Path | None:
-    path = Path(os.getenv("VI_YOLO_WEIGHTS", ""))
-    return path.resolve() if path.suffix in {".pt", ".onnx"} and path.is_file() else None
+    path = Path(os.getenv("VI_DETECTION_WEIGHTS") or os.getenv("VI_YOLO_WEIGHTS", ""))
+    return path.resolve() if path.suffix in {".pt", ".onnx", ".zip"} and path.is_file() else None
+
+
+def trained_weights(run: Path) -> Path | None:
+    return next((path for name in ("best.zip", "best.pt") if (path := run / name).is_file()), None)
 
 
 class ModelInfo(BaseModel):
@@ -58,6 +62,11 @@ class ModelInfo(BaseModel):
 
 def model_classes(weights: str) -> list[str]:
     with model_lock:
+        if Path(weights).suffix == ".zip":
+            from vi_inference.rtdetr import load_checkpoint
+
+            model, _ = load_checkpoint(weights)
+            return list(model.config.id2label.values())
         return list(load_model(weights).names.values())
 
 
@@ -69,7 +78,7 @@ async def detection_model():
     try:
         classes = await run_in_threadpool(model_classes, str(weights))
     except Exception:
-        logger.exception("YOLO model could not be loaded")
+        logger.exception("Detection model could not be loaded")
         return ModelInfo(status="unavailable", model=weights.name)
     return ModelInfo(status="ready", model=weights.name, classes=classes)
 
@@ -82,6 +91,10 @@ def detect(weights: str, image: bytes, target: str | None, confidence: float) ->
             raise ValueError("Frame exceeds the 25 megapixel limit")
         frame = source.convert("RGB")
     with model_lock:
+        if Path(weights).suffix == ".zip":
+            from vi_inference.rtdetr import predict
+
+            return [Detection(**item) for item in predict(weights, frame, target, confidence)]
         model = load_model(weights)
         if target is not None and target not in model.names.values():
             raise ValueError("Target class is missing from the configured model")
@@ -223,8 +236,8 @@ async def preview_trained_model(
     run_dir = os.getenv("VI_TRAINING_RUN_DIR")
     if not run_dir:
         raise HTTPException(404, "Trained model unavailable")
-    checkpoint = Path(run_dir) / str(org_id) / str(job_id) / "best.pt"
-    if not checkpoint.is_file():
+    checkpoint = trained_weights(Path(run_dir) / str(org_id) / str(job_id))
+    if checkpoint is None:
         raise HTTPException(404, "Trained model unavailable")
     try:
         image = await read_jpeg(request)
@@ -232,5 +245,5 @@ async def preview_trained_model(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
-        logger.exception("Trained YOLO model preview failed")
+        logger.exception("Trained model preview failed")
         raise HTTPException(503, "Could not run the trained model") from exc

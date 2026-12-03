@@ -199,8 +199,15 @@ def make_one_shot_dataset(root, image_root, job, snapshot):
 async def train(job, image_root, run_root, epochs, connection):
     snapshot = json.loads(job["snapshot"])
     options = snapshot.get("options") or {}
+    rtdetr = options.get("engine") == "rtdetr"
     pretrained = os.getenv("VI_TRAINING_WEIGHTS")
-    if options.get("pretrained", True) and pretrained and not Path(pretrained).is_file():
+    if rtdetr:
+        starter = Path(os.getenv("VI_RTDETR_MODEL", "/opt/viweb/rtdetr"))
+        if not (starter / "model.safetensors").is_file():
+            raise TrainingInputError(
+                "Build the current inference image to install the RT-DETR starter weights."
+            )
+    elif options.get("pretrained", True) and pretrained and not Path(pretrained).is_file():
         raise TrainingInputError("The Hugging Face starter weights are missing from the training worker.")
     output = run_root / snapshot["org_id"] / str(job["id"])
     output.mkdir(parents=True)
@@ -214,14 +221,14 @@ async def train(job, image_root, run_root, epochs, connection):
         settings.write_text(json.dumps({
             key: value for key, value in options.items() if key not in {
                 "version_name", "notes", "max_minutes", "validation_percent", "test_percent", "min_box_px",
-                "preset", "one_shot",
+                "preset", "one_shot", "engine",
             }
         }))
         with (output / "training.log").open("wb") as log:
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
-                "vi_inference.train_detector",
+                "vi_inference.train_rtdetr" if rtdetr else "vi_inference.train_detector",
                 "--data",
                 str(manifest),
                 "--runs",
@@ -247,18 +254,18 @@ async def train(job, image_root, run_root, epochs, connection):
                         except TimeoutError:
                             continue
                     if process.returncode != 0:
-                        raise RuntimeError("YOLO trainer exited unsuccessfully")
+                        raise RuntimeError("Detector trainer exited unsuccessfully")
             finally:
                 if process.returncode is None:
                     process.kill()
                     await process.wait()
         if await training_cancelled(connection, job["id"]):
             return
-        result = output / "object-detection"
-        checkpoint = result / "weights" / "best.pt"
+        checkpoint = output / ("best.zip" if rtdetr else "object-detection/weights/best.pt")
         if not checkpoint.is_file() or not checkpoint.stat().st_size:
-            raise RuntimeError("YOLO did not produce a checkpoint")
-        checkpoint.replace(output / "best.pt")
+            raise RuntimeError("Detector did not produce a checkpoint")
+        if not rtdetr:
+            checkpoint.replace(output / "best.pt")
 
 
 async def training_cancelled(connection, job_id):
@@ -304,7 +311,7 @@ async def run():
             except Exception:
                 logger.exception("Training job %s failed", job["id"])
                 status = "failed"
-                error = "YOLO could not train on these photos. Check the images and try again."
+                error = "The detector could not train on these photos. Check the images and try again."
             await connection.execute(
                 """
                 UPDATE training_jobs SET status = $2, error = $3, finished_at = now()

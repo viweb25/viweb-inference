@@ -33,9 +33,14 @@ ADD --checksum=sha256:d6e2b9cf664efbad2d22998b8d3da986abcbeed3e0825ad33605c9401f
 ADD --checksum=sha256:e5dc0da35d20111e8ff3fdfc03682beca23d5f94ed74331bce81786b2636a24f https://huggingface.co/google/owlv2-base-patch16-ensemble/resolve/cfd3195ba4ea9592eec887ded089f4c08eff231d/added_tokens.json /opt/viweb/owlv2/added_tokens.json
 ADD --checksum=sha256:e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349 https://huggingface.co/google/owlv2-base-patch16-ensemble/resolve/cfd3195ba4ea9592eec887ded089f4c08eff231d/vocab.json /opt/viweb/owlv2/vocab.json
 ADD --checksum=sha256:9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a https://huggingface.co/google/owlv2-base-patch16-ensemble/resolve/cfd3195ba4ea9592eec887ded089f4c08eff231d/merges.txt /opt/viweb/owlv2/merges.txt
-RUN chmod 0644 /opt/viweb/yolo11n.pt /opt/viweb/FastSAM-s.pt /opt/viweb/owlv2/*
+# Peking University RT-DETR R18, Apache-2.0. Keep training and inference offline.
+ADD --checksum=sha256:8493be71f51a1c0a741f8f71ec151039227579379de7bcba047c0470d9320c3c https://huggingface.co/PekingU/rtdetr_r18vd/resolve/ac77a11ff0170a41b771c03264987f8ce2b0d753/config.json /opt/viweb/rtdetr/config.json
+ADD --checksum=sha256:ffb4b9461a1dad746be8f0f9c8330ed7743a1ba5fba4f75c232cd281b3d4c64a https://huggingface.co/PekingU/rtdetr_r18vd/resolve/ac77a11ff0170a41b771c03264987f8ce2b0d753/preprocessor_config.json /opt/viweb/rtdetr/preprocessor_config.json
+ADD --checksum=sha256:fe87a5a30f5daf298d10794c7682a63b6107986f97d6a770ba948d89e4340093 https://huggingface.co/PekingU/rtdetr_r18vd/resolve/ac77a11ff0170a41b771c03264987f8ce2b0d753/model.safetensors /opt/viweb/rtdetr/model.safetensors
+RUN chmod 0644 /opt/viweb/yolo11n.pt /opt/viweb/FastSAM-s.pt /opt/viweb/owlv2/* /opt/viweb/rtdetr/*
 ENV VI_TRAINING_WEIGHTS=/opt/viweb/yolo11n.pt VI_PROPOSAL_WEIGHTS=/opt/viweb/FastSAM-s.pt \
-    VI_NAMING_MODEL=/opt/viweb/owlv2 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+    VI_NAMING_MODEL=/opt/viweb/owlv2 VI_RTDETR_MODEL=/opt/viweb/rtdetr \
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 USER platform
 
 FROM base AS default

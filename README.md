@@ -12,6 +12,19 @@ The backend stack runs this image on its private Docker network. It can reach
 Ollama there when the vision profile is enabled. Review the contract at
 packages/schemas/openapi/inference.json when changing inference endpoints.
 
+## Hugging Face RT-DETR
+
+The `yolo` Docker target supplies both detector engines. The new training flow
+uses [Peking University RT-DETR R18](https://huggingface.co/PekingU/rtdetr_r18vd)
+from Hugging Face, published under Apache-2.0. The Dockerfile pins the starter
+revision and checksums. Training and prediction run locally, using the saved
+dataset labels and bounding boxes. No Hub account or runtime download is needed.
+
+RT-DETR chooses the best checkpoint by validation loss and exports `best.zip`
+and `last.zip`. Each bundle contains Safetensors weights, model configuration,
+and the Transformers image processor. The inference API serves both these
+bundles and existing YOLO checkpoints through the same inspection endpoints.
+
 ## Local object detection pilot
 
 1. In a private JTheta.ai workspace, create an Object Detection dataset such as
