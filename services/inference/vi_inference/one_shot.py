@@ -272,7 +272,7 @@ def load_backgrounds(directory: Path | None, limit: int = 200) -> list[Image.Ima
         try:
             with Image.open(path) as image:
                 image.draft("RGB", (1024, 1024))
-                image = image.convert("RGB")
+                image = ImageOps.exif_transpose(image).convert("RGB")
                 image.thumbnail((1024, 1024))
                 images.append(image)
         except (OSError, Image.DecompressionBombError):

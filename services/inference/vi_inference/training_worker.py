@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import asyncpg
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from vi_inference import one_shot
 
@@ -100,7 +100,8 @@ def check_photo(source, photo):
     try:
         with Image.open(source) as image:
             image.load()
-            return image.convert("RGB")
+            # Upright as the browser showed it while the boxes were drawn.
+            return ImageOps.exif_transpose(image).convert("RGB")
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         name = photo.get("filename") or photo["id"]
         raise TrainingInputError(

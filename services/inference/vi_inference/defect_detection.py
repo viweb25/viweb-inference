@@ -44,13 +44,14 @@ async def read_photo(request: Request):
         body.extend(chunk)
         if len(body) > MAX_BODY_BYTES:
             raise HTTPException(413, "The photo is larger than 12 MB")
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     try:
         with Image.open(io.BytesIO(body), formats=["JPEG", "PNG"]) as source:
             if source.width * source.height > MAX_PIXELS:
                 raise HTTPException(422, "The photo is larger than 25 megapixels")
-            return source.convert("RGB")
+            # Turn phone photos upright, as browsers and OpenCV show them.
+            return ImageOps.exif_transpose(source).convert("RGB")
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 - any decode failure (plugins add their own errors)

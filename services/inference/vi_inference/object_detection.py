@@ -84,12 +84,12 @@ async def detection_model():
 
 
 def detect(weights: str, image: bytes, target: str | None, confidence: float) -> list[Detection]:
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     with Image.open(BytesIO(image), formats=["JPEG"]) as source:
         if source.width * source.height > 25_000_000:
             raise ValueError("Frame exceeds the 25 megapixel limit")
-        frame = source.convert("RGB")
+        frame = ImageOps.exif_transpose(source).convert("RGB")
     with model_lock:
         if Path(weights).suffix == ".zip":
             from vi_inference.rtdetr import predict

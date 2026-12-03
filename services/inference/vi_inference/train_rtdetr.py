@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 from torch.utils.data import DataLoader, Dataset
 from transformers import RTDetrConfig, RTDetrForObjectDetection, RTDetrImageProcessor
 
@@ -26,7 +26,7 @@ class LabeledPhotos(Dataset):
     def __getitem__(self, index):
         path = self.images[index]
         with Image.open(path) as source:
-            image = source.convert("RGB")
+            image = ImageOps.exif_transpose(source).convert("RGB")
         annotations = []
         label_file = path.parent.parent / "labels" / f"{path.stem}.txt"
         for row in label_file.read_text().splitlines():
