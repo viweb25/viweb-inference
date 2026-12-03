@@ -165,3 +165,38 @@ def test_model_ids_must_match_completely(tmp_path, monkeypatch):
         with pytest.raises(ValueError):
             defect_model.model_dir("org-1", bad)
 
+
+def test_concurrent_saves_never_mix_files(tmp_path):
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+
+    def taught(count, shade):
+        return [
+            defect_model.TaughtArea(
+                Area(x1=0, y1=0, x2=0.5, y2=0.5, name=f"{count}-{index}"),
+                (64, 64),
+                0.5,
+                torch.full((2, 4, 4, 8), float(shade)),
+                Image.new("RGB", (32, 32), (shade, shade, shade)),
+            )
+            for index in range(count)
+        ]
+
+    directory = tmp_path / "org-1" / "model-1"
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda n: defect_model.save(directory, taught(n % 4 + 1, n), 0.1), range(24)))
+    meta = json.loads((directory / "model.json").read_text())
+    count = len(meta["info"]["areas"])
+    assert {area["name"].split("-")[0] for area in meta["info"]["areas"]} == {str(count)}
+    assert len(torch.load(directory / "memory.pt", weights_only=True)) == count
+    assert sorted(path.name for path in directory.glob("area-*.png")) == [
+        f"area-{index}.png" for index in range(count)
+    ]
+    assert sorted(path.name for path in directory.parent.iterdir()) == [
+        ".model-1.lock",
+        "model-1",
+    ]
+    loaded = defect_model.load_model(str(directory), (directory / "model.json").stat().st_mtime)
+    assert len(loaded) == count

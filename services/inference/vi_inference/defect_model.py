@@ -27,13 +27,16 @@ strongly. Small *missing* details (a hole, a clip) score lower: raise sensitivit
 from __future__ import annotations
 
 import base64
+import fcntl
 import io
 import json
 import math
 import os
 import random
 import re
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -314,11 +317,32 @@ def teach(photo: Image.Image, areas: list[Area], seed: int = 0) -> tuple[list[Ta
     return taught, time.monotonic() - started
 
 
+_save_locks: dict[str, Lock] = {}
+_save_locks_guard = Lock()
+
+
+@contextmanager
+def write_lock(directory: Path):
+    """One writer per model: a thread lock in this process, a file lock across workers."""
+    with _save_locks_guard:
+        lock = _save_locks.setdefault(str(directory), Lock())
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with lock, open(directory.with_name(f".{directory.name}.lock"), "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def save(directory: Path, taught: list[TaughtArea], seconds: float) -> DefectModelInfo:
+    """Write into a fresh staging folder next to the model, then swap it in by rename."""
     import torch
 
-    staging = directory.with_name(f".{directory.name}.{os.getpid()}.tmp")
-    staging.mkdir(parents=True, exist_ok=True)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(prefix=f".{directory.name}.", suffix=".tmp", dir=directory.parent)
+    )
     info = DefectModelInfo(
         areas=[
             AreaInfo(
@@ -343,17 +367,19 @@ def save(directory: Path, taught: list[TaughtArea], seconds: float) -> DefectMod
             }
         )
     )
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    if directory.exists():
-        old = directory.with_name(f".{directory.name}.{os.getpid()}.old")
-        directory.replace(old)
-        staging.replace(directory)
-        for file in old.iterdir():
-            file.unlink()
-        old.rmdir()
-    else:
-        staging.replace(directory)
-    load_model.cache_clear()
+    with write_lock(directory):
+        if directory.exists():
+            old = Path(
+                tempfile.mkdtemp(prefix=f".{directory.name}.", suffix=".old", dir=directory.parent)
+            )
+            directory.replace(old)  # replaces the empty folder made by mkdtemp
+            staging.replace(directory)
+            for file in old.iterdir():
+                file.unlink()
+            old.rmdir()
+        else:
+            staging.replace(directory)
+        load_model.cache_clear()
     return info
 
 

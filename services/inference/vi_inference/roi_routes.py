@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -38,10 +39,17 @@ async def save_reference(org_id: UUID, model_id: UUID, request: Request):
     path = stored_reference(org_id, model_id)
 
     def write():
+        # A unique staging file per request, so two saves never write into the same file;
+        # the rename is atomic and the last complete photo wins.
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_suffix(".tmp")
-        photo.save(staging, "PNG")
-        staging.replace(path)
+        handle, name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp", dir=path.parent)
+        staging = Path(name)
+        try:
+            with os.fdopen(handle, "wb") as file:
+                photo.save(file, "PNG")
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)
 
     await run_in_threadpool(write)
     return ReferenceInfo(width=photo.width, height=photo.height)
