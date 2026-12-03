@@ -13,7 +13,13 @@ from PIL import Image, ImageOps
 from torch.utils.data import DataLoader, Dataset
 from transformers import RTDetrConfig, RTDetrForObjectDetection, RTDetrImageProcessor
 
-from vi_inference.rtdetr import load_checkpoint, save_checkpoint
+from vi_inference.detection_metrics import detection_metrics
+from vi_inference.rtdetr import class_nms, load_checkpoint, save_checkpoint
+
+# Ultralytics' names, so the API's progress score and the app's quality bar read both engines.
+METRICS = ("metrics/precision(B)", "metrics/recall(B)", "metrics/mAP50(B)", "metrics/mAP50-95(B)")
+# The detection endpoints' default confidence: precision and recall are reported there.
+CONFIDENCE = 0.5
 
 
 class LabeledPhotos(Dataset):
@@ -63,6 +69,43 @@ def epoch_loss(model, batches, device, optimizer=None):
     return total / len(batches.dataset)
 
 
+def evaluate(model, batches, device, processor):
+    """Loss and YOLO-style precision, recall, mAP50 and mAP50-95 on one split.
+
+    Predictions go through the same per-class NMS as inference; boxes are compared in the
+    photos' own pixels.
+    """
+    model.eval()
+    total, predictions, truths = 0.0, [], []
+    with torch.no_grad():
+        for batch in batches:
+            targets = [
+                {key: value.to(device) for key, value in row.items()} for row in batch["labels"]
+            ]
+            outputs = model(pixel_values=batch["pixel_values"].to(device), labels=targets)
+            if not torch.isfinite(outputs.loss):
+                raise ValueError("RT-DETR returned a non-finite loss")
+            total += float(outputs.loss) * len(targets)
+            sizes = [tuple(target["orig_size"].tolist()) for target in targets]
+            found = processor.post_process_object_detection(
+                outputs, threshold=0.0, target_sizes=sizes
+            )
+            for result, target, (height, width) in zip(found, targets, sizes, strict=True):
+                boxes, scores, labels = (result[key].cpu() for key in ("boxes", "scores", "labels"))
+                keep = class_nms(boxes, scores, labels)
+                predictions.append(
+                    (boxes[keep].numpy(), scores[keep].numpy(), labels[keep].numpy())
+                )
+                # Labels are normalized (centre x, centre y, width, height).
+                cx, cy, w, h = (
+                    target["boxes"].cpu() * torch.tensor([width, height, width, height])
+                ).unbind(-1)
+                corners = torch.stack([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], dim=-1)
+                truths.append((corners.numpy(), target["class_labels"].cpu().numpy()))
+    scores = detection_metrics(predictions, truths, CONFIDENCE)
+    return total / len(batches.dataset), scores
+
+
 def train(manifest, output, options, epochs, device_name):
     starter = Path(os.getenv("VI_RTDETR_MODEL", "/opt/viweb/rtdetr"))
     data = json.loads(manifest.read_text())
@@ -108,28 +151,43 @@ def train(manifest, output, options, epochs, device_name):
     weights.mkdir(parents=True)
     best_loss = math.inf
     best_epoch = 0
+    best_scores = {}
     started = time.monotonic()
     with results.open("w", newline="") as file:
         progress = csv.writer(file)
-        progress.writerow(["epoch", "time", "train_loss", "validation_loss"])
+        progress.writerow(["epoch", "time", "train_loss", "validation_loss", *METRICS])
         for epoch in range(1, options.get("epochs", epochs) + 1):
             train_loss = epoch_loss(model, training, device, optimizer)
-            validation_loss = epoch_loss(model, validation, device)
-            progress.writerow([epoch, time.monotonic() - started, train_loss, validation_loss])
+            validation_loss, scores = evaluate(model, validation, device, processor)
+            progress.writerow([
+                epoch, time.monotonic() - started, train_loss, validation_loss,
+                *(scores.get(key, "") for key in METRICS),
+            ])
             file.flush()
             if validation_loss < best_loss:
-                best_loss, best_epoch = validation_loss, epoch
+                best_loss, best_epoch, best_scores = validation_loss, epoch, scores
                 save_checkpoint(weights / "best.zip", model, processor)
             patience = options.get("patience", 20)
             if patience and epoch - best_epoch >= patience:
                 break
     save_checkpoint(weights / "last.zip", model, processor)
-    evaluation = {"validation_loss": best_loss}
+    # Like YOLO, the headline metrics come from the held-out test photos when there are
+    # some; otherwise from the validation photos. Validation metrics are always kept too.
+    evaluation = {
+        "validation_loss": best_loss,
+        **best_scores,
+        **{f"validation_{key[8:-3]}": best_scores[key] for key in METRICS if key in best_scores},
+    }
     if "test" in data:
         (output / "checking").touch()
         best_model, _ = load_checkpoint(str(weights / "best.zip"))
-        evaluation["test_loss"] = epoch_loss(best_model.to(device), batches("test"), device)
-    (output / "evaluation.json").write_text(json.dumps(evaluation))
+        evaluation["test_loss"], test_scores = evaluate(
+            best_model.to(device), batches("test"), device, processor
+        )
+        evaluation.update(test_scores)
+    (output / "evaluation.json").write_text(json.dumps({
+        key: value for key, value in evaluation.items() if math.isfinite(value)
+    }))
 
 
 if __name__ == "__main__":
