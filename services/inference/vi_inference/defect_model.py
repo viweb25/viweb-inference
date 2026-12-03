@@ -66,7 +66,7 @@ THRESHOLD_MARGIN = 1.1
 LOCAL_RADIUS = 3  # feature cells (x4 px): how far a good detail may sit from its place
 SEARCH_MARGIN = 0.12  # how far (fraction of the area) a part may move
 MIN_DEFECT_FRACTION = 0.0015  # specks below this share of an area are boxed only if alone
-SAFE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+SAFE_ID = re.compile(r"[A-Za-z0-9-]{1,64}")  # use with fullmatch
 
 
 class DefectInputError(ValueError):
@@ -279,7 +279,7 @@ def model_root() -> Path:
 
 
 def model_dir(org_id: str, model_id: str) -> Path:
-    if not SAFE_ID.match(org_id) or not SAFE_ID.match(model_id):
+    if not SAFE_ID.fullmatch(org_id) or not SAFE_ID.fullmatch(model_id):
         raise ValueError("Invalid model id")
     return model_root() / org_id / model_id
 

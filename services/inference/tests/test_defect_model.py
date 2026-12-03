@@ -156,3 +156,12 @@ def test_http_teach_info_and_inspect(tmp_path, monkeypatch):
     assert client.get("/api/v1/defect-models/org-1/..%2Fescape").status_code == 404
     unreadable = client.post(f"{url}/inspect", content=b"not a photo", headers=headers)
     assert unreadable.status_code == 422
+
+
+def test_model_ids_must_match_completely(tmp_path, monkeypatch):
+    monkeypatch.setenv("VI_DEFECT_MODEL_DIR", str(tmp_path))
+    assert defect_model.model_dir("org-1", "model-1") == tmp_path / "org-1" / "model-1"
+    for bad in ("model-1\n", "../x", "", "a" * 65):
+        with pytest.raises(ValueError):
+            defect_model.model_dir("org-1", bad)
+
