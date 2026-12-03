@@ -1,5 +1,6 @@
 import csv
 import json
+import logging
 import random
 
 import pytest
@@ -71,3 +72,44 @@ def test_training_reports_yolo_metrics_and_stages_checkpoints(tmp_path, starter,
     assert ("test_loss" in evaluation) == ("test" in splits)
     if "test" not in splits:
         assert evaluation["metrics/mAP50(B)"] == evaluation["validation_mAP50"]
+
+
+# What the app sends by default: tuned for YOLO's SGD.
+APP_DEFAULTS = {
+    "epochs": 1, "imgsz": 64, "batch": 16, "lr0": 0.01, "lrf": 0.01, "momentum": 0.937,
+    "weight_decay": 0.0005, "optimizer": "SGD", "mosaic": 1, "patience": 20, "seed": 0,
+}
+
+
+def test_yolo_options_do_not_reach_the_rtdetr_optimizer(caplog):
+    caplog.set_level(logging.INFO, "vi_inference.train_rtdetr")
+    assert train_rtdetr.optimizer_settings(APP_DEFAULTS) == train_rtdetr.DEFAULTS | {"batch": 8}
+    log = caplog.text
+    assert "Ignoring lr0=0.01" in log and "Lowering batch from 16 to 8" in log
+    assert "lrf, momentum, mosaic, optimizer, weight_decay" in log
+    assert train_rtdetr.optimizer_settings({"lr0": 0.0002, "batch": 2}) == {
+        "lr": 0.0002, "backbone_lr": 0.00002, "weight_decay": 0.0001, "batch": 2,
+    }
+    custom = train_rtdetr.optimizer_settings(
+        {"lr0": 0.01, "rtdetr_lr": 5e-5, "rtdetr_backbone_lr": 0}
+    )
+    assert (custom["lr"], custom["backbone_lr"]) == (5e-5, 0)
+    assert train_rtdetr.optimizer_settings({}) == train_rtdetr.DEFAULTS
+
+
+def test_training_uses_rtdetr_learning_rates(tmp_path, starter, monkeypatch):
+    groups = []
+    adamw = train_rtdetr.torch.optim.AdamW
+
+    def spy(params, **kwargs):
+        optimizer = adamw(params, **kwargs)
+        groups.extend(optimizer.param_groups)
+        return optimizer
+
+    monkeypatch.setattr(train_rtdetr.torch.optim, "AdamW", spy)
+    output = tmp_path / "run"
+    output.mkdir()
+    train_rtdetr.train(dataset(tmp_path / "data"), output, APP_DEFAULTS, 1, "cpu")
+    head, backbone = groups
+    assert (head["lr"], backbone["lr"]) == (1e-4, 1e-5)
+    assert head["weight_decay"] == 1e-4 and backbone["params"] and head["params"]

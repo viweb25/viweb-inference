@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import logging
 import math
 import os
 import time
@@ -20,6 +21,16 @@ from vi_inference.rtdetr import class_nms, load_checkpoint, save_checkpoint
 METRICS = ("metrics/precision(B)", "metrics/recall(B)", "metrics/mAP50(B)", "metrics/mAP50-95(B)")
 # The detection endpoints' default confidence: precision and recall are reported there.
 CONFIDENCE = 0.5
+# RT-DETR's own fine-tuning recipe (AdamW). The app's lr0, batch and weight_decay defaults
+# are tuned for YOLO's SGD; lr0=0.01 would be ~100x too high here.
+DEFAULTS = {"lr": 1e-4, "backbone_lr": 1e-5, "weight_decay": 1e-4, "batch": 4}
+SANE_LR = (1e-6, 1e-3)  # an lr0 inside this range was chosen for RT-DETR and is kept
+MAX_BATCH = 8
+USED_OPTIONS = {
+    "epochs", "imgsz", "batch", "patience", "seed", "pretrained", "lr0",
+    "rtdetr_lr", "rtdetr_backbone_lr", "rtdetr_weight_decay",
+}
+logger = logging.getLogger("vi_inference.train_rtdetr")
 
 
 class LabeledPhotos(Dataset):
@@ -106,9 +117,39 @@ def evaluate(model, batches, device, processor):
     return total / len(batches.dataset), scores
 
 
+def optimizer_settings(options):
+    """Learning rates, weight decay and batch size for RT-DETR from the job's options.
+
+    ``rtdetr_*`` options are used as given. ``lr0`` is used only inside ``SANE_LR``; other
+    YOLO-only options are ignored, and every change is logged to the training log.
+    """
+    chosen = dict(DEFAULTS)
+    lr0 = options.get("lr0")
+    if lr0 is not None and SANE_LR[0] <= lr0 <= SANE_LR[1]:
+        chosen["lr"], chosen["backbone_lr"] = lr0, lr0 / 10
+    elif lr0 is not None:
+        logger.info(
+            "Ignoring lr0=%s (tuned for YOLO); RT-DETR uses lr=%s, backbone lr=%s",
+            lr0, chosen["lr"], chosen["backbone_lr"],
+        )
+    for key in ("lr", "backbone_lr", "weight_decay"):
+        value = options.get(f"rtdetr_{key}")
+        if value is not None and 0 <= value <= 0.01:
+            chosen[key] = value
+    batch = int(options.get("batch", chosen["batch"]))
+    if batch > MAX_BATCH:
+        logger.info("Lowering batch from %s to %s for RT-DETR", batch, MAX_BATCH)
+    chosen["batch"] = max(1, min(batch, MAX_BATCH))
+    ignored = sorted(set(options) - USED_OPTIONS)
+    if ignored:
+        logger.info("RT-DETR ignores these YOLO options: %s", ", ".join(ignored))
+    return chosen
+
+
 def train(manifest, output, options, epochs, device_name):
     starter = Path(os.getenv("VI_RTDETR_MODEL", "/opt/viweb/rtdetr"))
     data = json.loads(manifest.read_text())
+    settings = optimizer_settings(options)
     device = torch.device(f"cuda:{device_name}" if device_name.isdigit() else device_name)
     torch.manual_seed(options.get("seed", 0))
     if device.type == "cpu":
@@ -135,14 +176,20 @@ def train(manifest, output, options, epochs, device_name):
         if not photos:
             raise ValueError(f"The {split} split has no images")
         return DataLoader(
-            photos, batch_size=options.get("batch", 4), shuffle=shuffle, collate_fn=collate,
+            photos, batch_size=settings["batch"], shuffle=shuffle, collate_fn=collate,
         )
 
     training = batches("train", shuffle=True)
     validation = batches("val")
-    learning_rate = options.get("lr0", 0.0001)
+    # The pretrained backbone learns more slowly than the new detection head.
+    backbone = [
+        value for name, value in model.named_parameters() if name.startswith("model.backbone.")
+    ]
+    chosen = {id(value) for value in backbone}
+    head = [value for value in model.parameters() if id(value) not in chosen]
     optimizer = torch.optim.AdamW(
-        model.parameters(), lr=learning_rate, weight_decay=options.get("weight_decay", 0.0001),
+        [{"params": head}, {"params": backbone, "lr": settings["backbone_lr"]}],
+        lr=settings["lr"], weight_decay=settings["weight_decay"],
     )
     results = output / "object-detection" / "results.csv"
     # Checkpoints stay here while training; the worker moves them next to the run's other
@@ -191,6 +238,7 @@ def train(manifest, output, options, epochs, device_name):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--data", type=Path, required=True)
     cli.add_argument("--runs", type=Path, required=True)
