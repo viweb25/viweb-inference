@@ -85,6 +85,39 @@ def test_small_dent_fails(taught):
     assert defect_model.inspect(photo, taught, 0.5, False).decision == "FAIL"
 
 
+def test_a_speck_above_the_threshold_still_fails_with_a_box():
+    import numpy as np
+
+    heat = np.full((200, 200), 0.2, dtype=np.float32)
+    heat[50:52, 60:62] = 1.048  # 4 pixels: far below MIN_DEFECT_FRACTION of the area
+    found = defect_model.area_defects(heat, (100, 100, 300, 300), (640, 480), 0)
+    assert len(found) == 1
+    assert found[0].score == pytest.approx(1.048)
+    assert found[0].x1 == pytest.approx(160 / 640) and found[0].y1 == pytest.approx(150 / 480)
+    # A speck next to a real defect is not boxed on its own.
+    heat[120:160, 120:160] = 1.5
+    assert [d.score for d in defect_model.area_defects(heat, (0, 0, 200, 200), (640, 480), 0)] == [
+        1.5
+    ]
+    assert defect_model.area_defects(np.minimum(heat, 0.99), (0, 0, 200, 200), (640, 480), 0) == []
+
+
+def test_decision_always_matches_the_score(taught, monkeypatch):
+    monkeypatch.setattr(defect_model, "MIN_DEFECT_FRACTION", 1.0)  # every blob is a "speck"
+    scratched = good_part()
+    ImageDraw.Draw(scratched).line((300, 220, 360, 260), fill=(30, 20, 20), width=5)
+    hole = good_part()
+    ImageDraw.Draw(hole).ellipse((306, 316, 334, 344), fill=(185, 185, 175))
+    for photo in (good_part(), good_part(shift=(12, -9)), scratched, hole):
+        for level in (0.0, 0.5, 0.75, 1.0):
+            result = defect_model.inspect(photo, taught, level, False)
+            for area in result.areas:
+                assert (area.decision == "FAIL") == (area.score >= 1), (level, area)
+            assert (result.decision == "FAIL") == (result.score >= 1)
+            assert bool(result.defects) == (result.decision == "FAIL")
+    assert defect_model.inspect(scratched, taught, 0.5, False).decision == "FAIL"
+
+
 def test_sensitivity_moves_the_threshold(taught):
     photo = good_part()
     strict = defect_model.inspect(photo, taught, 1.0, False).score

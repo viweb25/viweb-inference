@@ -65,7 +65,7 @@ CHECK_VARIATIONS = 8  # simulated repeat photos that set the threshold
 THRESHOLD_MARGIN = 1.1
 LOCAL_RADIUS = 3  # feature cells (x4 px): how far a good detail may sit from its place
 SEARCH_MARGIN = 0.12  # how far (fraction of the area) a part may move
-MIN_DEFECT_FRACTION = 0.0015  # ignore specks smaller than this share of an area
+MIN_DEFECT_FRACTION = 0.0015  # specks below this share of an area are boxed only if alone
 SAFE_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 
@@ -445,19 +445,28 @@ def inspect(
 
 
 def area_defects(heat, box, photo_size, index) -> list[Defect]:
+    """Boxes around the regions at or above the threshold (heat >= 1).
+
+    Specks smaller than ``MIN_DEFECT_FRACTION`` of the area are not boxed on their own,
+    but an area whose worst score crosses the threshold always gets at least one box,
+    so its decision (FAIL) and its score (> 1 fails) never disagree.
+    """
     import cv2
     import numpy as np
 
     mask = (heat >= 1.0).astype(np.uint8)
-    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     x0, y0 = box[0], box[1]
     width, height = photo_size
     minimum = MIN_DEFECT_FRACTION * heat.shape[0] * heat.shape[1]
+    kept = [label for label in range(1, count) if stats[label][4] >= minimum]
+    if count > 1 and not kept:
+        # Only specks crossed the threshold. The area's score is still above 1, so it
+        # must not PASS: report the speck holding the worst score as the defect.
+        kept = [int(labels[np.unravel_index(int(heat.argmax()), heat.shape)])]
     found = []
-    for label in range(1, count):
-        left, top, w, h, pixels = stats[label]
-        if pixels < minimum:
-            continue
+    for label in kept:
+        left, top, w, h, _ = stats[label]
         region = heat[top : top + h, left : left + w]
         found.append(
             Defect(
