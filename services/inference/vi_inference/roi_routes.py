@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -11,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from vi_inference.defect_detection import model_dir, read_photo
+from vi_inference.object_detection import trained_weights
 from vi_inference.roi_schemas import ReferenceInfo, RoiEngineResult
 
 router = APIRouter(prefix="/api/v1/roi-references", tags=["Golden reference inspection"])
@@ -37,10 +39,17 @@ async def save_reference(org_id: UUID, model_id: UUID, request: Request):
     path = stored_reference(org_id, model_id)
 
     def write():
+        # A unique staging file per request, so two saves never write into the same file;
+        # the rename is atomic and the last complete photo wins.
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_suffix(".tmp")
-        photo.save(staging, "PNG")
-        staging.replace(path)
+        handle, name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp", dir=path.parent)
+        staging = Path(name)
+        try:
+            with os.fdopen(handle, "wb") as file:
+                photo.save(file, "PNG")
+            staging.replace(path)
+        finally:
+            staging.unlink(missing_ok=True)
 
     await run_in_threadpool(write)
     return ReferenceInfo(width=photo.width, height=photo.height)
@@ -66,8 +75,8 @@ async def inspect(
     weights = None
     if job_id is not None:
         run_dir = os.getenv("VI_TRAINING_RUN_DIR")
-        weights = Path(run_dir) / str(org_id) / str(job_id) / "best.pt" if run_dir else None
-        if weights is None or not weights.is_file():
+        weights = trained_weights(Path(run_dir) / str(org_id) / str(job_id)) if run_dir else None
+        if weights is None:
             raise HTTPException(404, "Trained model unavailable")
     levels = None
     if sensitivities:

@@ -121,6 +121,8 @@ def test_http_reference_and_inspect(tmp_path, monkeypatch):
     assert client.post(f"{url}/inspect", content=body(board()), headers=headers).status_code == 404
     saved = client.put(url, content=body(board()), headers=headers)
     assert saved.json() == {"width": W, "height": H}
+    stored = roi_inspection.reference_path(tmp_path, org, model)
+    assert [path.name for path in stored.parent.iterdir()] == [stored.name]  # no staging left
     result = client.post(
         f"{url}/inspect", content=body(moved(board(seed=1))), headers=headers
     ).json()

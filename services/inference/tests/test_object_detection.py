@@ -84,3 +84,19 @@ def test_analyze_groups_detections_and_keeps_counts_when_qwen_is_missing(monkeyp
     result = client.post("/api/v1/demo/analyze", headers=headers, content=frame).json()
     assert result["counts"] == {"person": 2, "car": 1}
     assert result["description"]["error"] == "Vision model is not configured."
+
+
+def test_replaced_yolo_weights_are_reloaded(monkeypatch, tmp_path):
+    import os
+
+    pytest.importorskip("ultralytics")
+    loads = []
+    monkeypatch.setattr("ultralytics.YOLO", lambda weights, task: loads.append(weights) or object())
+    weights = tmp_path / "model.pt"
+    weights.write_bytes(b"one")
+    first = object_detection.load_model(str(weights))
+    assert object_detection.load_model(str(weights)) is first
+    weights.write_bytes(b"other")
+    os.utime(weights, ns=(1, 1))
+    assert object_detection.load_model(str(weights)) is not first
+    assert loads == [str(weights)] * 2

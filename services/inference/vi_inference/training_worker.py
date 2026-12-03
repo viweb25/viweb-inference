@@ -1,10 +1,12 @@
 """Turn saved dashboard annotations into YOLO datasets and train queued jobs."""
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 from collections import Counter
@@ -12,8 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import asyncpg
-
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from vi_inference import one_shot
 
@@ -70,7 +71,9 @@ def split_photos(photos, part_name, options=None):
             positive = test_candidates
         else:
             test = []
-    negative_count = max(1, round(len(negative) * validation_percent / 100)) if len(negative) >= 2 else 0
+    negative_count = (
+        max(1, round(len(negative) * validation_percent / 100)) if len(negative) >= 2 else 0
+    )
     test_negative_count = min(
         len(negative) - negative_count - 1,
         max(1, round(len(negative) * test_percent / 100)),
@@ -86,6 +89,66 @@ class TrainingInputError(Exception):
     pass
 
 
+class TrainerFailed(RuntimeError):
+    """The trainer process exited unsuccessfully; ``log`` is the end of its output."""
+
+    def __init__(self, returncode, log=""):
+        super().__init__(f"Detector trainer exited with code {returncode}\n{log}")
+        self.returncode = returncode
+        self.log = log
+
+
+GENERIC_FAILURE = "The detector could not train on these photos. Check the images and try again."
+OUT_OF_MEMORY = (
+    "The training server ran out of memory. Try fewer photos, a smaller image size "
+    "or a smaller batch."
+)
+DISK_FULL = "The training server's disk is full. Contact support to free up space."
+MISCONFIGURED = "The training server is misconfigured. Contact support."
+# Matched against the end of the trainer's log (Python tracebacks end in "Type: message").
+MEMORY_SIGNS = re.compile(
+    r"^(\w+\.)*\w*(MemoryError|OutOfMemoryError)\b|out of memory|Cannot allocate memory",
+    re.MULTILINE | re.IGNORECASE,
+)
+DISK_SIGNS = re.compile(r"No space left on device")
+IMPORT_SIGNS = re.compile(r"^(ModuleNotFoundError|ImportError)\b", re.MULTILINE)
+SIGKILL_EXIT = 128 + 9  # how shells report a SIGKILL, e.g. from the kernel OOM killer
+
+
+def failure_message(exc):
+    """Explain why training failed in words an operator can act on.
+
+    The full exception and trainer log stay in the worker log; this only picks the hint.
+    """
+    chain = []
+    while exc is not None and exc not in chain:
+        chain.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    log = "".join(item.log for item in chain if isinstance(item, TrainerFailed))
+    killed = any(
+        isinstance(item, TrainerFailed) and (item.returncode < 0 or item.returncode == SIGKILL_EXIT)
+        for item in chain
+    )
+    if killed or any(isinstance(item, MemoryError) for item in chain) or MEMORY_SIGNS.search(log):
+        return OUT_OF_MEMORY
+    if DISK_SIGNS.search(log) or any(
+        isinstance(item, OSError) and item.errno == errno.ENOSPC for item in chain
+    ):
+        return DISK_FULL
+    if IMPORT_SIGNS.search(log) or any(isinstance(item, ImportError) for item in chain):
+        return MISCONFIGURED
+    return GENERIC_FAILURE
+
+
+def log_tail(path, size=4000):
+    try:
+        with path.open("rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - size))
+            return file.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
 def photo_path(image_root, job, snapshot, photo):
     suffix = "jpg" if photo["media_type"] == "image/jpeg" else "png"
     return (
@@ -99,10 +162,13 @@ def check_photo(source, photo):
     try:
         with Image.open(source) as image:
             image.load()
-            return image.convert("RGB")
+            # Upright as the browser showed it while the boxes were drawn.
+            return ImageOps.exif_transpose(image).convert("RGB")
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         name = photo.get("filename") or photo["id"]
-        raise TrainingInputError(f"Cannot read {name}. Re-upload that photo and try again.") from exc
+        raise TrainingInputError(
+            f"Cannot read {name}. Re-upload that photo and try again."
+        ) from exc
 
 
 def class_names(snapshot):
@@ -199,9 +265,18 @@ def make_one_shot_dataset(root, image_root, job, snapshot):
 async def train(job, image_root, run_root, epochs, connection):
     snapshot = json.loads(job["snapshot"])
     options = snapshot.get("options") or {}
+    rtdetr = options.get("engine") == "rtdetr"
     pretrained = os.getenv("VI_TRAINING_WEIGHTS")
-    if options.get("pretrained", True) and pretrained and not Path(pretrained).is_file():
-        raise TrainingInputError("The Hugging Face starter weights are missing from the training worker.")
+    if rtdetr:
+        starter = Path(os.getenv("VI_RTDETR_MODEL", "/opt/viweb/rtdetr"))
+        if not (starter / "model.safetensors").is_file():
+            raise TrainingInputError(
+                "Build the current inference image to install the RT-DETR starter weights."
+            )
+    elif options.get("pretrained", True) and pretrained and not Path(pretrained).is_file():
+        raise TrainingInputError(
+            "The Hugging Face starter weights are missing from the training worker."
+        )
     output = run_root / snapshot["org_id"] / str(job["id"])
     output.mkdir(parents=True)
     weights_cache = run_root / "pretrained"
@@ -213,15 +288,15 @@ async def train(job, image_root, run_root, epochs, connection):
         settings = Path(directory) / "training.json"
         settings.write_text(json.dumps({
             key: value for key, value in options.items() if key not in {
-                "version_name", "notes", "max_minutes", "validation_percent", "test_percent", "min_box_px",
-                "preset", "one_shot",
+                "version_name", "notes", "max_minutes", "validation_percent", "test_percent",
+                "min_box_px", "preset", "one_shot", "engine",
             }
         }))
         with (output / "training.log").open("wb") as log:
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
-                "vi_inference.train_detector",
+                "vi_inference.train_rtdetr" if rtdetr else "vi_inference.train_detector",
                 "--data",
                 str(manifest),
                 "--runs",
@@ -247,18 +322,32 @@ async def train(job, image_root, run_root, epochs, connection):
                         except TimeoutError:
                             continue
                     if process.returncode != 0:
-                        raise RuntimeError("YOLO trainer exited unsuccessfully")
+                        log.flush()
+                        raise TrainerFailed(
+                            process.returncode, log_tail(output / "training.log")
+                        )
             finally:
                 if process.returncode is None:
                     process.kill()
                     await process.wait()
         if await training_cancelled(connection, job["id"]):
             return
-        result = output / "object-detection"
-        checkpoint = result / "weights" / "best.pt"
-        if not checkpoint.is_file() or not checkpoint.stat().st_size:
-            raise RuntimeError("YOLO did not produce a checkpoint")
-        checkpoint.replace(output / "best.pt")
+        publish_checkpoints(output, rtdetr)
+
+
+def publish_checkpoints(output, rtdetr):
+    """Move the finished trainer's checkpoints to where the API and inference serve them.
+
+    Both trainers write into ``object-detection/weights`` while they run, so a half-trained
+    model is never served. ``best.*`` moves last: once it exists, the run is a trained model.
+    """
+    weights = output / "object-detection" / "weights"
+    checkpoint = weights / ("best.zip" if rtdetr else "best.pt")
+    if not checkpoint.is_file() or not checkpoint.stat().st_size:
+        raise RuntimeError("Detector did not produce a checkpoint")
+    if rtdetr and (weights / "last.zip").is_file():
+        (weights / "last.zip").replace(output / "last.zip")
+    checkpoint.replace(output / checkpoint.name)
 
 
 async def training_cancelled(connection, job_id):
@@ -300,11 +389,12 @@ async def run():
                 status, error = "failed", str(exc)
             except TimeoutError:
                 logger.exception("Training job %s timed out", job["id"])
-                status, error = "failed", "Training reached its time limit. Try a smaller photo set or a longer limit."
-            except Exception:
+                status, error = "failed", (
+                    "Training reached its time limit. Try a smaller photo set or a longer limit."
+                )
+            except Exception as exc:
                 logger.exception("Training job %s failed", job["id"])
-                status = "failed"
-                error = "YOLO could not train on these photos. Check the images and try again."
+                status, error = "failed", failure_message(exc)
             await connection.execute(
                 """
                 UPDATE training_jobs SET status = $2, error = $3, finished_at = now()

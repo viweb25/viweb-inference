@@ -1,0 +1,54 @@
+# Every pull request and push to main: lint, then run the tests inside the `yolo` image,
+# the one that has torch, Ultralytics, transformers and the offline model files, so the
+# model tests run instead of being skipped.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install uv==0.7.13
+      - run: uv sync --frozen
+      - name: Lint
+        run: uv run --frozen ruff check services
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the yolo image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: yolo
+          load: true
+          tags: viweb-inference:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Test
+        # The image already contains this checkout under /workspace. pytest is a dev
+        # dependency, so it is added (pinned as in uv.lock) only for this run.
+        run: |
+          docker run --rm --user root --entrypoint sh viweb-inference:ci -c '
+            uv pip install --quiet --python /workspace/.venv/bin/python pytest==8.4.2 &&
+            cd /workspace &&
+            python -m pytest -q -rs -p no:cacheprovider'
