@@ -1,10 +1,12 @@
 """Turn saved dashboard annotations into YOLO datasets and train queued jobs."""
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 from collections import Counter
@@ -85,6 +87,66 @@ def split_photos(photos, part_name, options=None):
 
 class TrainingInputError(Exception):
     pass
+
+
+class TrainerFailed(RuntimeError):
+    """The trainer process exited unsuccessfully; ``log`` is the end of its output."""
+
+    def __init__(self, returncode, log=""):
+        super().__init__(f"Detector trainer exited with code {returncode}\n{log}")
+        self.returncode = returncode
+        self.log = log
+
+
+GENERIC_FAILURE = "The detector could not train on these photos. Check the images and try again."
+OUT_OF_MEMORY = (
+    "The training server ran out of memory. Try fewer photos, a smaller image size "
+    "or a smaller batch."
+)
+DISK_FULL = "The training server's disk is full. Contact support to free up space."
+MISCONFIGURED = "The training server is misconfigured. Contact support."
+# Matched against the end of the trainer's log (Python tracebacks end in "Type: message").
+MEMORY_SIGNS = re.compile(
+    r"^(\w+\.)*\w*(MemoryError|OutOfMemoryError)\b|out of memory|Cannot allocate memory",
+    re.MULTILINE | re.IGNORECASE,
+)
+DISK_SIGNS = re.compile(r"No space left on device")
+IMPORT_SIGNS = re.compile(r"^(ModuleNotFoundError|ImportError)\b", re.MULTILINE)
+SIGKILL_EXIT = 128 + 9  # how shells report a SIGKILL, e.g. from the kernel OOM killer
+
+
+def failure_message(exc):
+    """Explain why training failed in words an operator can act on.
+
+    The full exception and trainer log stay in the worker log; this only picks the hint.
+    """
+    chain = []
+    while exc is not None and exc not in chain:
+        chain.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    log = "".join(item.log for item in chain if isinstance(item, TrainerFailed))
+    killed = any(
+        isinstance(item, TrainerFailed) and (item.returncode < 0 or item.returncode == SIGKILL_EXIT)
+        for item in chain
+    )
+    if killed or any(isinstance(item, MemoryError) for item in chain) or MEMORY_SIGNS.search(log):
+        return OUT_OF_MEMORY
+    if DISK_SIGNS.search(log) or any(
+        isinstance(item, OSError) and item.errno == errno.ENOSPC for item in chain
+    ):
+        return DISK_FULL
+    if IMPORT_SIGNS.search(log) or any(isinstance(item, ImportError) for item in chain):
+        return MISCONFIGURED
+    return GENERIC_FAILURE
+
+
+def log_tail(path, size=4000):
+    try:
+        with path.open("rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - size))
+            return file.read().decode(errors="replace")
+    except OSError:
+        return ""
 
 
 def photo_path(image_root, job, snapshot, photo):
@@ -260,7 +322,10 @@ async def train(job, image_root, run_root, epochs, connection):
                         except TimeoutError:
                             continue
                     if process.returncode != 0:
-                        raise RuntimeError("Detector trainer exited unsuccessfully")
+                        log.flush()
+                        raise TrainerFailed(
+                            process.returncode, log_tail(output / "training.log")
+                        )
             finally:
                 if process.returncode is None:
                     process.kill()
@@ -316,12 +381,9 @@ async def run():
                 status, error = "failed", (
                     "Training reached its time limit. Try a smaller photo set or a longer limit."
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("Training job %s failed", job["id"])
-                status = "failed"
-                error = (
-                    "The detector could not train on these photos. Check the images and try again."
-                )
+                status, error = "failed", failure_message(exc)
             await connection.execute(
                 """
                 UPDATE training_jobs SET status = $2, error = $3, finished_at = now()
