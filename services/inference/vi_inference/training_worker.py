@@ -12,7 +12,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import asyncpg
-
 from PIL import Image, UnidentifiedImageError
 
 from vi_inference import one_shot
@@ -70,7 +69,9 @@ def split_photos(photos, part_name, options=None):
             positive = test_candidates
         else:
             test = []
-    negative_count = max(1, round(len(negative) * validation_percent / 100)) if len(negative) >= 2 else 0
+    negative_count = (
+        max(1, round(len(negative) * validation_percent / 100)) if len(negative) >= 2 else 0
+    )
     test_negative_count = min(
         len(negative) - negative_count - 1,
         max(1, round(len(negative) * test_percent / 100)),
@@ -102,7 +103,9 @@ def check_photo(source, photo):
             return image.convert("RGB")
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         name = photo.get("filename") or photo["id"]
-        raise TrainingInputError(f"Cannot read {name}. Re-upload that photo and try again.") from exc
+        raise TrainingInputError(
+            f"Cannot read {name}. Re-upload that photo and try again."
+        ) from exc
 
 
 def class_names(snapshot):
@@ -208,7 +211,9 @@ async def train(job, image_root, run_root, epochs, connection):
                 "Build the current inference image to install the RT-DETR starter weights."
             )
     elif options.get("pretrained", True) and pretrained and not Path(pretrained).is_file():
-        raise TrainingInputError("The Hugging Face starter weights are missing from the training worker.")
+        raise TrainingInputError(
+            "The Hugging Face starter weights are missing from the training worker."
+        )
     output = run_root / snapshot["org_id"] / str(job["id"])
     output.mkdir(parents=True)
     weights_cache = run_root / "pretrained"
@@ -220,8 +225,8 @@ async def train(job, image_root, run_root, epochs, connection):
         settings = Path(directory) / "training.json"
         settings.write_text(json.dumps({
             key: value for key, value in options.items() if key not in {
-                "version_name", "notes", "max_minutes", "validation_percent", "test_percent", "min_box_px",
-                "preset", "one_shot", "engine",
+                "version_name", "notes", "max_minutes", "validation_percent", "test_percent",
+                "min_box_px", "preset", "one_shot", "engine",
             }
         }))
         with (output / "training.log").open("wb") as log:
@@ -307,11 +312,15 @@ async def run():
                 status, error = "failed", str(exc)
             except TimeoutError:
                 logger.exception("Training job %s timed out", job["id"])
-                status, error = "failed", "Training reached its time limit. Try a smaller photo set or a longer limit."
+                status, error = "failed", (
+                    "Training reached its time limit. Try a smaller photo set or a longer limit."
+                )
             except Exception:
                 logger.exception("Training job %s failed", job["id"])
                 status = "failed"
-                error = "The detector could not train on these photos. Check the images and try again."
+                error = (
+                    "The detector could not train on these photos. Check the images and try again."
+                )
             await connection.execute(
                 """
                 UPDATE training_jobs SET status = $2, error = $3, finished_at = now()
