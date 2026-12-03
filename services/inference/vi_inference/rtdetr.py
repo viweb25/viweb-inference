@@ -11,6 +11,20 @@ from transformers import RTDetrForObjectDetection, RTDetrImageProcessor
 
 MODEL_FILES = ("config.json", "preprocessor_config.json", "model.safetensors")
 SOURCE = "https://huggingface.co/PekingU/rtdetr_r18vd"
+# RT-DETR has no NMS of its own; two queries can land on one part, and the extra box
+# could stand in for a missing part when parts are counted.
+NMS_IOU = 0.5
+
+
+def class_nms(boxes, scores, labels, iou=NMS_IOU):
+    """Indices (best first) kept by per-class NMS; torchvision when installed."""
+    try:
+        from torchvision.ops import batched_nms
+    except ImportError:
+        from vi_inference.detection_metrics import class_nms as numpy_nms
+
+        return torch.as_tensor(numpy_nms(boxes.numpy(), scores.numpy(), labels.numpy(), iou))
+    return batched_nms(boxes.float(), scores.float(), labels, iou)
 
 
 def save_checkpoint(path, model, processor):
@@ -53,12 +67,13 @@ def predict(weights, frame, target, confidence):
     result = processor.post_process_object_detection(
         outputs, threshold=confidence, target_sizes=[(frame.height, frame.width)]
     )[0]
+    keep = class_nms(result["boxes"], result["scores"], result["labels"])
     limits = torch.tensor([frame.width, frame.height, frame.width, frame.height])
-    boxes = (result["boxes"] / limits).clamp(0, 1).tolist()
+    boxes = (result["boxes"][keep] / limits).clamp(0, 1).tolist()
     return [
         {"label": names[label], "confidence": score, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
         for (x1, y1, x2, y2), label, score in zip(
-            boxes, result["labels"].tolist(), result["scores"].tolist(), strict=True
+            boxes, result["labels"][keep].tolist(), result["scores"][keep].tolist(), strict=True
         )
         if x2 > x1 and y2 > y1 and (target is None or names[label] == target)
     ]
