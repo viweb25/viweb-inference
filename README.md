@@ -1,8 +1,8 @@
 # VI WebSync inference and training
 
-This repository owns the private inference HTTP service, AI function interfaces,
-and factory edge code. It includes the existing Ollama demo adapter. Dedicated
-model training and packaging remain planned.
+This repository owns the private inference HTTP service, detector training worker,
+AI function interfaces and factory edge code. The worker trains YOLO and RT-DETR
+from saved dataset revisions and publishes checkpoints for the private inference API.
 
 ```bash
 docker build -t vi-websync/inference:staging .
@@ -24,6 +24,11 @@ RT-DETR chooses the best checkpoint by validation loss and exports `best.zip`
 and `last.zip`. Each bundle contains Safetensors weights, model configuration,
 and the Transformers image processor. The inference API serves both these
 bundles and existing YOLO checkpoints through the same inspection endpoints.
+
+The worker keeps explicitly reserved test photos out of training, validation and
+one-shot augmentation. It evaluates the finished checkpoint on those photos when
+available. Each completed run reports how many images were used for training,
+validation and testing and identifies the source of the evaluation scores.
 
 ## Local object detection pilot
 

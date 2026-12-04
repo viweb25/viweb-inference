@@ -100,7 +100,8 @@ def test_settings_from_options():
     assert (settings.samples, settings.flip_vertical, settings.seed) == (50, True, 9)
 
 
-def test_worker_builds_one_shot_dataset_from_a_single_photo(tmp_path):
+@pytest.mark.parametrize("reserved", [False, True])
+def test_worker_builds_one_shot_dataset_from_a_single_photo(tmp_path, reserved):
     image, _ = station()
     org, dataset, photo_id, digest = "org", "11", "photo-1", "abc"
     folder = tmp_path / "images" / org / dataset / photo_id
@@ -115,6 +116,13 @@ def test_worker_builds_one_shot_dataset_from_a_single_photo(tmp_path):
             "boxes": [{"start": {"x": 0.375, "y": 1 / 3}, "end": {"x": 0.525, "y": 0.5}}],
         }],
     }
+    if reserved:
+        test_folder = folder.parent / "reserved"
+        test_folder.mkdir()
+        Image.new("RGB", image.size, "blue").save(test_folder / "test.jpg")
+        snapshot["photos"].append({
+            **snapshot["photos"][0], "id": "reserved", "digest": "test", "holdout": True,
+        })
     root = tmp_path / "dataset"
     root.mkdir()
     manifest = training_worker.make_dataset(root, tmp_path / "images", {"id": 1, "dataset_id": 11},
@@ -122,9 +130,43 @@ def test_worker_builds_one_shot_dataset_from_a_single_photo(tmp_path):
     assert json.loads(manifest.read_text())["names"] == ["bolt"]
     assert len(list((root / "train" / "images").iterdir())) == 31  # original + 30 generated
     assert len(list((root / "valid" / "labels").iterdir())) == 10
+    report = json.loads((root / "dataset_report.json").read_text())
+    assert report == {
+        "train_images": 31, "validation_images": 10, "test_images": int(reserved),
+        "evaluation_source": "reserved_test" if reserved else "synthetic_validation",
+    }
+    if reserved:
+        assert (root / "test" / "images" / "reserved.jpg").read_bytes() == (
+            test_folder / "test.jpg"
+        ).read_bytes()
     original = (root / "train" / "labels" / "original-000.txt").read_text().split()
     assert original[0] == "0"
     assert [float(v) for v in original[1:]] == pytest.approx([0.45, 5 / 12, 0.15, 1 / 6], abs=0.01)
     labels = [p.read_text() for p in (root / "train" / "labels").iterdir()]
     assert sum(bool(text) for text in labels) > 20
+
+
+def test_reserved_photos_override_the_automatic_test_split(tmp_path):
+    image_root = tmp_path / "images"
+    photos = []
+    for index in range(6):
+        photo_id = str(index)
+        folder = image_root / "org" / "11" / photo_id
+        folder.mkdir(parents=True)
+        Image.new("RGB", (64, 64), (index * 30, 0, 0)).save(folder / f"{photo_id}.jpg")
+        photos.append({
+            "id": photo_id, "digest": photo_id, "media_type": "image/jpeg", "holdout": index == 5,
+            "boxes": [{"start": {"x": 0.25, "y": 0.25}, "end": {"x": 0.75, "y": 0.75}}],
+        })
+    root = tmp_path / "dataset"
+    manifest = training_worker.make_dataset(root, image_root, {"id": 1, "dataset_id": 11}, {
+        "org_id": "org", "part_name": "bolt", "options": {"test_percent": 40}, "photos": photos,
+    })
+    assert json.loads(manifest.read_text())["test"] == "test/images"
+    assert sorted(path.stem for path in (root / "test" / "images").iterdir()) == ["5"]
+    assert sorted(path.stem for path in root.glob("*/images/*.jpg")) == list("012345")
+    assert json.loads((root / "dataset_report.json").read_text()) == {
+        "train_images": 4, "validation_images": 1, "test_images": 1,
+        "evaluation_source": "reserved_test",
+    }
 

@@ -111,6 +111,7 @@ def main():
         checkpoint = run / "weights" / "best.pt"
         if not checkpoint.is_file():
             raise RuntimeError("Training completed without producing best.pt")
+        metrics = model.metrics
         if "test" in config:
             metrics = YOLO(str(checkpoint)).val(
                 data=str(manifest),
@@ -120,6 +121,7 @@ def main():
                 name="held-out-test",
                 plots=True,
             )
+        if metrics is not None:
             scores = {key: float(value) for key, value in metrics.results_dict.items()}
             (args.runs / "evaluation.json").write_text(json.dumps({
                 key: value for key, value in scores.items() if math.isfinite(value)

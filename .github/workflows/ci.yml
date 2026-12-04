@@ -1,6 +1,6 @@
-# Every pull request and push to main: lint, then run the tests inside the `yolo` image,
-# the one that has torch, Ultralytics, transformers and the offline model files, so the
-# model tests run instead of being skipped.
+# Every pull request and push to main: lint the source and run tests inside the
+# `yolo` image, which has torch, Ultralytics, transformers and offline models.
+# On pushes to main, publish the yolo image after lint and tests pass.
 name: CI
 
 on:
@@ -52,3 +52,34 @@ jobs:
             uv pip install --quiet --python /workspace/.venv/bin/python pytest==8.4.2 &&
             cd /workspace &&
             python -m pytest -q -rs -p no:cacheprovider'
+
+  image:
+    needs: [lint, test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: yolo
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:main
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha

@@ -180,7 +180,7 @@ def class_names(snapshot):
     })
 
 
-def write_manifest(root, names, splits):
+def write_manifest(root, names, counts, evaluation_source):
     manifest = root / "data.yaml"
     manifest.write_text(
         json.dumps(
@@ -189,44 +189,64 @@ def write_manifest(root, names, splits):
                 "train": "train/images",
                 "val": "valid/images",
                 "names": names,
-                **({"test": "test/images"} if "test" in splits else {}),
+                **({"test": "test/images"} if counts.get("test") else {}),
             }
         )
     )
+    (root / "dataset_report.json").write_text(json.dumps({
+        "train_images": counts["train"],
+        "validation_images": counts["valid"],
+        "test_images": counts.get("test", 0),
+        "evaluation_source": evaluation_source,
+    }))
     return manifest
+
+
+def write_annotated_split(directory, photos, image_root, job, snapshot, class_ids):
+    images = directory / "images"
+    labels = directory / "labels"
+    images.mkdir(parents=True)
+    labels.mkdir()
+    for photo in photos:
+        stem = photo["id"]
+        source = photo_path(image_root, job, snapshot, photo)
+        check_photo(source, photo)
+        shutil.copyfile(source, images / f"{stem}{source.suffix}")
+        lines = []
+        for box in photo["boxes"]:
+            a, b = box["start"], box["end"]
+            x, y = (a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2
+            width, height = abs(a["x"] - b["x"]), abs(a["y"] - b["y"])
+            class_id = class_ids[box.get("label") or snapshot["part_name"]]
+            lines.append(f"{class_id} {x:.9f} {y:.9f} {width:.9f} {height:.9f}\n")
+        (labels / f"{stem}.txt").write_text("".join(lines))
 
 
 def make_dataset(root, image_root, job, snapshot):
     """Export named parts and YOLO's normalized center/size coordinates."""
     options = snapshot.get("options") or {}
-    if options.get("one_shot"):
-        return make_one_shot_dataset(root, image_root, job, snapshot)
-    part_name = snapshot["part_name"]
+    training = [photo for photo in snapshot["photos"] if not photo.get("holdout")]
+    holdout = [photo for photo in snapshot["photos"] if photo.get("holdout")]
     names = class_names(snapshot)
     class_ids = {name: index for index, name in enumerate(names)}
-    splits = split_photos(snapshot["photos"], part_name, options)
-    for split, photos in splits.items():
-        images = root / split / "images"
-        labels = root / split / "labels"
-        images.mkdir(parents=True)
-        labels.mkdir()
-        for photo in photos:
-            stem = photo["id"]
-            source = photo_path(image_root, job, snapshot, photo)
-            check_photo(source, photo)
-            shutil.copyfile(source, images / f"{stem}{source.suffix}")
-            lines = []
-            for box in photo["boxes"]:
-                a, b = box["start"], box["end"]
-                x, y = (a["x"] + b["x"]) / 2, (a["y"] + b["y"]) / 2
-                width, height = abs(a["x"] - b["x"]), abs(a["y"] - b["y"])
-                class_id = class_ids[box.get("label") or part_name]
-                lines.append(f"{class_id} {x:.9f} {y:.9f} {width:.9f} {height:.9f}\n")
-            (labels / f"{stem}.txt").write_text("".join(lines))
-    return write_manifest(root, names, splits)
+    if options.get("one_shot"):
+        counts = make_one_shot_dataset(root, image_root, job, snapshot, training, class_ids)
+        evaluation_source = "synthetic_validation"
+    else:
+        split_options = {**options, "test_percent": 0} if holdout else options
+        splits = split_photos(training, snapshot["part_name"], split_options)
+        for split, photos in splits.items():
+            write_annotated_split(root / split, photos, image_root, job, snapshot, class_ids)
+        counts = {split: len(photos) for split, photos in splits.items()}
+        evaluation_source = "automatic_test" if counts.get("test") else "validation"
+    if holdout:
+        write_annotated_split(root / "test", holdout, image_root, job, snapshot, class_ids)
+        counts["test"] = len(holdout)
+        evaluation_source = "reserved_test"
+    return write_manifest(root, names, counts, evaluation_source)
 
 
-def make_one_shot_dataset(root, image_root, job, snapshot):
+def make_one_shot_dataset(root, image_root, job, snapshot, photos, class_ids):
     """Expand one (or a few) labelled photos into a generated training set.
 
     Every photo with parts becomes a source for crops, new framings and cut-out parts;
@@ -234,16 +254,14 @@ def make_one_shot_dataset(root, image_root, job, snapshot):
     """
     options = snapshot.get("options") or {}
     part_name = snapshot["part_name"]
-    names = class_names(snapshot)
-    if not names:
+    if not class_ids:
         raise TrainingInputError("Draw a box around the part on the photo before training.")
-    class_ids = {name: index for index, name in enumerate(names)}
     try:
         settings = one_shot.OneShotSettings.from_options(options["one_shot"], options.get("seed"))
     except one_shot.OneShotInputError as exc:
         raise TrainingInputError(str(exc)) from exc
     sources = []
-    for photo in snapshot["photos"]:
+    for photo in photos:
         image = check_photo(photo_path(image_root, job, snapshot, photo), photo)
         boxes = one_shot.boxes_from_snapshot(photo["boxes"], class_ids, part_name, *image.size)
         if photo["boxes"] and not boxes:
@@ -259,7 +277,7 @@ def make_one_shot_dataset(root, image_root, job, snapshot):
     except one_shot.OneShotInputError as exc:
         raise TrainingInputError(str(exc)) from exc
     logger.info("Job %s: one-shot dataset %s from %d photo(s)", job["id"], counts, len(sources))
-    return write_manifest(root, names, counts)
+    return counts
 
 
 async def train(job, image_root, run_root, epochs, connection):
@@ -332,6 +350,7 @@ async def train(job, image_root, run_root, epochs, connection):
                     await process.wait()
         if await training_cancelled(connection, job["id"]):
             return
+        shutil.copyfile(manifest.parent / "dataset_report.json", output / "dataset_report.json")
         publish_checkpoints(output, rtdetr)
 
 
