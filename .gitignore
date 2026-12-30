@@ -35,3 +35,4 @@ Thumbs.db
 .agents/
 .codex/
 .aws/
+/services/edge-agent/*.json
