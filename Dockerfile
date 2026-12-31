@@ -44,3 +44,7 @@ ENV VI_TRAINING_WEIGHTS=/opt/viweb/yolo11n.pt VI_PROPOSAL_WEIGHTS=/opt/viweb/Fas
 USER platform
 
 FROM base AS default
+# Keep CPU panel comparison available without loading any detector weights.
+USER root
+RUN uv pip install --python /workspace/.venv/bin/python opencv-python-headless==4.11.0.86 pillow==11.3.0 numpy==2.2.6
+USER platform
