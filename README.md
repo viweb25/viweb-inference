@@ -153,3 +153,6 @@ clearly visible parts (8 of 8 circuit breakers on a real test photo) and poorly 
 cabinets where each part is only a few pixels wide at the model's 960 px input; tiling the
 photo would help there but needs a GPU to be fast. Names are suggestions: operators check
 them before teaching.
+
+Panel inspection accuracy, model licences and the validation needed before production are in
+[docs/panel-inspection.md](docs/panel-inspection.md).
